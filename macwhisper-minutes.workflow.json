@@ -1,0 +1,340 @@
+{
+  "name": "MacWhisper Minutes Pipeline",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## MacWhisper 議事録パイプライン\n\nMacWhisper の自動書き出し（Speakers.md 形式）が保管庫の MacWhisper Audio フォルダに .md を作ると起動し、整形した文字起こしを MacWhisper Text へ、議事録を MacWhisper Minutes へ保存します。書き出し元のファイルは削除しません。LLM に接続できないときは、1分おきに最大10回やり直します。\n\n**インポート後に確認する点**\n1. Local File Trigger: パスが自分の保管庫の `MacWhisper Audio` で、Trigger On = folder、Events に add が入っていること\n2. Extract: コード内の `vault` が自分の保管庫のパスになっていること\n3. Build Prompt の model と、Bionic Chat Completions の URL（ポート）が LM Studio の設定と合っていること\n4. 手動実行（Execute Workflow）で短いテスト録音を処理できてから Publish すること",
+        "height": 400,
+        "width": 620,
+        "color": 4
+      },
+      "id": "65d1251c-8824-4dc9-a301-b9a09c3d0fb7",
+      "name": "説明",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -880,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "triggerOn": "folder",
+        "path": "/Users/USERNAME/Documents/Obsidian/MacWhisper Audio",
+        "events": [
+          "add"
+        ],
+        "options": {
+          "awaitWriteFinish": true
+        }
+      },
+      "id": "4e387d6d-0a23-44cd-a88a-8e273eb0ed5f",
+      "name": "Local File Trigger",
+      "type": "n8n-nodes-base.localFileTrigger",
+      "typeVersion": 1,
+      "position": [
+        -880,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// .md 以外（音声 .m4a など）は処理しない\nconst items = $input.all().filter(i => /\\.md$/i.test(String(i.json.path ?? '')));\nreturn items;",
+        "language": "javaScript",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "1c6c6e91-dd8c-4966-985f-02b777c4c53f",
+      "name": "Filter Markdown",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -640,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "fileSelector": "={{ $json.path }}",
+        "options": {}
+      },
+      "id": "e9c68fb4-1c19-4378-817c-8c4da36a3963",
+      "name": "Read Transcript File",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        -400,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// MacWhisper の自動書き出し（Speakers.md 形式）から、参加者と話者ごとの本文を取り出す。\n// 書き出し形式: 話者名が「**名前**」だけの行で出て、次の行からその話者の本文が続く。\n// タイムスタンプやフロントマターは無い。ラベルの無い段落は直前の話者の続きとして扱う。\n// AI 要約ファイル（「# タイトル」と「**Date:**」を含む）は処理対象外として空を返す。\nconst first = $input.first();\nconst item = first.json;\n\n// Read/Write Files が返したバイナリをテキスト化する\nlet rawText = '';\nconst bin = first.binary || {};\nconst binKeys = Object.keys(bin);\nif (binKeys.length) {\n  // n8n のバイナリ保存がファイルシステム方式の場合、binary.data は Base64 ではなく参照 ID になるため、\n  // getBinaryDataBuffer で実データを取得する。\n  try {\n    const buf = await this.helpers.getBinaryDataBuffer(0, binKeys[0]);\n    rawText = buf.toString('utf8');\n  } catch (e) {}\n  if (!rawText && bin[binKeys[0]] && bin[binKeys[0]].data) {\n    try { rawText = Buffer.from(bin[binKeys[0]].data, 'base64').toString('utf8'); } catch (e) {}\n  }\n}\nif (!rawText) rawText = String(item.text ?? item.content ?? item.transcript ?? item.data ?? '');\nconst isTranscript = !(/^\\s*#\\s/.test(rawText) && rawText.includes('**Date:**'));\nif (!isTranscript) return [];\n\n// ファイル名は Local File Trigger の出力から取る（取れなければ入力の fileName を使う）\nlet srcPath = '';\ntry { const trig = $('Local File Trigger').first().json; srcPath = String(trig.path ?? trig.filePath ?? ''); } catch (e) {}\nconst baseName = (srcPath.split('/').pop() || String(item.fileName ?? item.title ?? 'Untitled')).replace(/\\.md$/i, '');\n\n// 自動書き出し名「Meeting - Chrome 2026-01-01 10_00_00」を\n// タイトル形式「Meeting - Chrome - 2026-01-01 10:00」に揃える\nlet title = baseName;\nconst dm = baseName.match(/^(.*?)\\s+(\\d{4}-\\d{2}-\\d{2})\\s+(\\d{2})_(\\d{2})_(\\d{2})$/);\nif (dm) title = dm[1] + ' - ' + dm[2] + ' ' + dm[3] + ':' + dm[4];\n\n// 話者ラベルごとに本文をまとめる\nconst speakers = [];\nconst blocks = [];\nlet current = null;\nfor (const rawLine of rawText.split(/\\r?\\n/)) {\n  const line = rawLine.trim();\n  const bold = line.match(/^\\*\\*([^*]{1,40})\\*\\*$/);\n  if (bold) {\n    const name = bold[1].trim();\n    if (!speakers.includes(name)) speakers.push(name);\n    current = { speaker: name, lines: [] };\n    blocks.push(current);\n    continue;\n  }\n  if (!line) continue;\n  if (!current) { current = { speaker: '', lines: [] }; blocks.push(current); }\n  current.lines.push(line);\n}\nconst merged = [];\nfor (const b of blocks) {\n  const text = b.lines.join('\\n').trim();\n  if (!text) continue;\n  const last = merged[merged.length - 1];\n  if (last && last.speaker === b.speaker) last.texts.push(text);\n  else merged.push({ speaker: b.speaker, texts: [text] });\n}\nconst segmented = merged.map(b => (b.speaker ? b.speaker + ':\\n' : '') + b.texts.join('\\n')).join('\\n\\n');\n\n// 保存先。vault は自分の Obsidian 保管庫のパスに変更する。\n// 文字起こしは n8n が MacWhisper Text に書き出す（MacWhisper の書き出し先は音声と共用の MacWhisper Audio のため）。\nconst safe = title.replace(/:/g, '-').replace(/[\\\\/*?\"<>|]/g, ' ').replace(/\\s+/g, ' ').trim() || 'Untitled';\nconst vault = '/Users/USERNAME/Documents/Obsidian';\nconst transcriptNote = [\n  '---',\n  'title: ' + title,\n  'participants: [' + speakers.join(', ') + ']',\n  'source: MacWhisper (Speakers.md export)',\n  '---',\n  '',\n  segmented,\n  ''\n].join('\\n');\nreturn [{\n  json: {\n    title,\n    transcript: segmented,\n    participants: speakers.join('、'),\n    participantsList: speakers,\n    fileName: safe + '.md',\n    filePath: vault + '/MacWhisper Minutes/' + safe + ' - Summary.md',\n    textNotePath: 'MacWhisper Text/' + safe,\n    transcriptFilePath: vault + '/MacWhisper Text/' + safe + '.md',\n    transcriptNote,\n    sourceFilePath: srcPath\n  },\n  binary: {\n    transcriptFile: {\n      data: Buffer.from(transcriptNote, 'utf8').toString('base64'),\n      mimeType: 'text/markdown',\n      fileName: safe + '.md',\n      fileExtension: 'md'\n    }\n  }\n}];",
+        "language": "javaScript",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "8b7b5d90-016a-4f68-bdb6-2800465d41d0",
+      "name": "Extract",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -160,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "={{ $json.transcriptFilePath }}",
+        "dataPropertyName": "transcriptFile",
+        "options": {}
+      },
+      "id": "11cc8d44-b5df-4a1d-b363-86fde7352070",
+      "name": "Write Transcript File",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1,
+      "position": [
+        80,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// 議事録プロンプトを組み立てる（meeting-minutes-skill/SKILL.md と同じルール）。\n// 用語を増やすときは、下の用語リストと glossary.md の両方を更新する。\n// model は LM Studio の GET /v1/models で表示される ID に合わせる。\n// 思考モードは生成に時間がかかりすぎるため、reasoning_effort と enable_thinking でオフにしている。\n// ttl はモデルを自動で解放するまでの秒数（メモリ節約のため）。\nconst item = $input.first().json;\nconst system = [\n  'あなたは議事録作成者です。渡された文字起こしを読み、日本語のみで議事録を作成してください。',\n  '',\n  'ルール:',\n  '- 文字起こしに書かれていないことを推測で補わない。判断に迷う箇所は「（要確認）」と付ける',\n  '- 人名・組織名は文字起こしとメタデータの表記をそのまま使う。ローマ字の人名を漢字に変換しない',\n  '- 話者名は文字起こしの話者ラベルの表記をそのまま使う（例: Speaker 1、スピーカー2、付け替えた名前）。ラベルから実名を推測しない',\n  '- 参加者一覧は別途ヘッダーに記載されるため、本文に「参加者」の見出しは作らない',\n  '- 次の用語は正式表記に統一する: MacWhisper、Obsidian、LM Studio、Bionic、Zoom、Notion',\n  '- 前置きや締めの質問は付けず、議事録だけを出力する',\n  '- 発言者が不明な内容に、話者を推測で割り当てない',\n  '',\n  '出力形式:',\n  '## 概要',\n  '## 決定事項',\n  '## ポイント',\n  '## ToDo（担当者・期限が分かれば併記する。担当者は話者ラベルの表記で書く）',\n  '## 未決定・保留事項'\n].join('\\n');\nconst user = 'タイトル: ' + item.title + '\\n参加者（話者ラベル）: ' + (item.participants || '（話者ラベルなし）') + '\\n\\n文字起こし:\\n' + item.transcript;\nreturn [{\n  json: {\n    requestBody: {\n      model: 'google/gemma-4-e4b',\n      temperature: 0.2,\n      max_tokens: 4096,\n      ttl: 300,\n      reasoning_effort: 'none',\n      chat_template_kwargs: { enable_thinking: false },\n      messages: [\n        { role: 'system', content: system },\n        { role: 'user', content: user }\n      ]\n    }\n  }\n}];",
+        "language": "javaScript",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "fa07ea3f-dace-4e7c-8fc7-3d4564bdb814",
+      "name": "Build Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        80,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "contentType": "json",
+        "jsonBody": "={{ JSON.stringify($json.requestBody) }}",
+        "method": "POST",
+        "options": {
+          "timeout": 900000
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "url": "http://127.0.0.1:1234/v1/chat/completions"
+      },
+      "id": "44fe2194-15d5-4b4b-900b-fe3bea2e6f52",
+      "name": "Bionic Chat Completions",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        320,
+        300
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// LLM の応答から議事録本文を取り出し、保存用の Markdown を作る。\n// 参加者（発言者）は LLM に書かせず、Extract で抽出した話者ラベルをここで機械的に差し込む。\nconst res = $input.first().json;\nconst src = $('Extract').first().json;\nconst content = (res.choices && res.choices[0] && res.choices[0].message && res.choices[0].message.content) || '';\nconst now = new Date();\nconst pad = (n) => String(n).padStart(2, '0');\nconst created = now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes());\nconst participantsLine = src.participants ? src.participants : '（話者ラベルなし）';\nconst fmParticipants = (src.participantsList && src.participantsList.length)\n  ? 'participants: [' + src.participantsList.join(', ') + ']'\n  : 'participants: []';\nconst md = [\n  '---',\n  'title: ' + src.title,\n  'created: ' + created,\n  fmParticipants,\n  'source: MacWhisper + Bionic (local)',\n  '---',\n  '',\n  '# ' + src.title,\n  '',\n  '- 参加者（発言者）: ' + participantsLine,\n  '',\n  content.trim(),\n  '',\n  '---',\n  '',\n  '元文字起こし: [[' + src.textNotePath + ']]',\n  ''\n].join('\\n');\nreturn [{\n  json: { filePath: src.filePath, fileName: src.fileName },\n  binary: {\n    data: {\n      data: Buffer.from(md, 'utf8').toString('base64'),\n      mimeType: 'text/markdown',\n      fileName: src.fileName,\n      fileExtension: 'md'\n    }\n  }\n}];",
+        "language": "javaScript",
+        "mode": "runOnceForAllItems"
+      },
+      "id": "8cc23e4e-8ccd-431b-a0ce-5a8eb5c8f8cc",
+      "name": "Extract Minutes",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "fileName": "={{ $json.filePath }}",
+        "operation": "write",
+        "options": {
+          "append": false
+        }
+      },
+      "id": "410a56cc-de32-4ddc-82c2-682d6cb459af",
+      "name": "Write Minutes File",
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        800,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// LLM に接続できなかったときの再試行（1分おき、最大10回）\nif ($runIndex >= 10) {\n  throw new Error('LM Studio に接続できませんでした（1分おきに10回再試行）。サーバーを起動してから、この実行を Retry してください。');\n}\nreturn $input.all();"
+      },
+      "id": "6f1d2c3a-0b7e-4c1a-9e55-3a8f0d2b7c11",
+      "name": "Retry Gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        320,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 1,
+        "unit": "minutes"
+      },
+      "id": "9b2e4f6a-1c3d-4e5f-8a7b-6c5d4e3f2a10",
+      "name": "Wait 1 min",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        560,
+        520
+      ],
+      "webhookId": "3c7a9e1b-5d2f-4a6c-8b0e-1f2d3c4b5a69"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build Prompt で作ったリクエストを、もう一度 LLM に送る\nreturn $('Build Prompt').all();"
+      },
+      "id": "2a4c6e8f-0b1d-4f3a-9c5e-7b9d1f3a5c27",
+      "name": "Resend Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        800,
+        520
+      ]
+    }
+  ],
+  "connections": {
+    "Local File Trigger": {
+      "main": [
+        [
+          {
+            "node": "Filter Markdown",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter Markdown": {
+      "main": [
+        [
+          {
+            "node": "Read Transcript File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Transcript File": {
+      "main": [
+        [
+          {
+            "node": "Extract",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract": {
+      "main": [
+        [
+          {
+            "node": "Write Transcript File",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Build Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Prompt": {
+      "main": [
+        [
+          {
+            "node": "Bionic Chat Completions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bionic Chat Completions": {
+      "main": [
+        [
+          {
+            "node": "Extract Minutes",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Retry Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Minutes": {
+      "main": [
+        [
+          {
+            "node": "Write Minutes File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retry Gate": {
+      "main": [
+        [
+          {
+            "node": "Wait 1 min",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait 1 min": {
+      "main": [
+        [
+          {
+            "node": "Resend Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resend Request": {
+      "main": [
+        [
+          {
+            "node": "Bionic Chat Completions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  }
+}

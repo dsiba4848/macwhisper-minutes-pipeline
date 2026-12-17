@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>ai.n8n.local</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/homebrew/bin/n8n</string>
+		<string>start</string>
+	</array>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>N8N_LISTEN_ADDRESS</key>
+		<string>127.0.0.1</string>
+		<key>N8N_PORT</key>
+		<string>5678</string>
+		<key>N8N_RESTRICT_FILE_ACCESS_TO</key>
+		<string>/Users/USERNAME/Documents/Obsidian</string>
+		<key>N8N_SAMESITE_COOKIE</key>
+		<string>strict</string>
+		<key>NODES_EXCLUDE</key>
+		<string>["n8n-nodes-base.executeCommand"]</string>
+		<key>N8N_DIAGNOSTICS_ENABLED</key>
+		<string>false</string>
+		<key>N8N_VERSION_NOTIFICATIONS_ENABLED</key>
+		<string>false</string>
+		<key>N8N_TEMPLATES_ENABLED</key>
+		<string>false</string>
+		<key>EXTERNAL_FRONTEND_HOOKS_URLS</key>
+		<string></string>
+		<key>N8N_DIAGNOSTICS_CONFIG_FRONTEND</key>
+		<string></string>
+		<key>N8N_DIAGNOSTICS_CONFIG_BACKEND</key>
+		<string></string>
+		<key>TZ</key>
+		<string>Asia/Tokyo</string>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+</dict>
+</plist>

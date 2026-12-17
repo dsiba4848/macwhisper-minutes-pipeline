@@ -1,0 +1,39 @@
+# Local credentials and configuration
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+credentials*.json
+secrets*.json
+.n8n/
+.obsidian/
+.local/
+*.local.*
+# Recordings, transcripts, minutes, databases, logs
+MacWhisper Audio/
+MacWhisper Text/
+MacWhisper Minutes/
+*.m4a
+*.wav
+*.mp3
+*.mp4
+*.aiff
+*.flac
+*.ogg
+*.mov
+*.webm
+*.sqlite
+*.sqlite3
+*.db
+*.log
+.DS_Store
+# Local exports and personal glossaries
+exports/
+recordings/
+transcripts/
+minutes/
+glossary.local.md
+# LaunchAgent template (tracked despite the *.local.* rule above)
+!ai.n8n.local.plist
